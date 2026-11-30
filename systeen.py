@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 
 # Phrase à taper pour confirmer la désinstallation
 UNINSTALL_PHRASE = (
@@ -56,7 +56,7 @@ MIGRATION_MARKER = ".migration-0.9.0"
 KNOWN_COMMANDS = {
     "systeen", "#", "v", "var", "say", "sayr", "say?", "Yn?",
     "yN?", "math", "cmd", "run", "stop", "go", "cd", "del", "del!", "rmf",
-    "add", "txt", "abv", "read", "copy", "paste", "pause", "tmp", "wui", "re",
+    "add", "txt", "abv", "read", "cpy", "pst", "pause", "tmp", "wui", "re",
     "off", "if", "else", "elsend", "loop", "loopend",
 }
 
@@ -64,7 +64,7 @@ KNOWN_COMMANDS = {
 COMMANDS_WITH_ARGUMENT = {
     "systeen", "var", "say?", "Yn?", "yN?", "math", "cmd",
     "run", "stop", "go", "cd", "del", "del!", "rmf", "add", "txt",
-    "abv", "read", "copy", "paste", "tmp", "wui", "if", "loop",
+    "abv", "read", "cpy", "pst", "tmp", "wui", "if", "loop",
 }
 
 # Commandes internes du shell : `:cmd echo a ; echo b` reste du shell
@@ -145,6 +145,45 @@ UPDATE_SIGNATURE_ASSET = "systeen.py.asc"
 # README.md : téléchargé et vérifié avec la même clé que systeen.py
 UPDATE_README_ASSET = "README.md"
 UPDATE_README_SIGNATURE_ASSET = "README.md.asc"
+
+# systeen.png : l'icône de Sixtine (facultatif dans la release)
+UPDATE_ICON_ASSET = "systeen.png"
+UPDATE_ICON_SIGNATURE_ASSET = "systeen.png.asc"
+
+
+# =============================================================
+# ICONE DES FICHIERS .st : Sixtine, la mascotte de SysTeen
+# =============================================================
+# L'image vient du fichier systeen.png publié avec chaque release, posé
+# à côté de systeen.py par --maj (vérifié par PGP). Elle est installée
+# dans ~/.local/share/icons/hicolor par :  systeen --icon
+
+ICON_FILE = "systeen.png"
+ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MAX_ICON_BYTES = 8 * 1024 * 1024
+
+# Dossier d'installation proposé par --maj (programme installé pour tout
+# le système, comme le veut le standard FHS pour un logiciel posé à la main)
+INSTALL_DIR = Path("/usr/local/lib/systeen")
+
+MIME_TYPE = "text/x-systeen"
+ICON_NAME = "text-x-systeen"
+
+MIME_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-systeen">
+    <comment>SysTeen script</comment>
+    <comment xml:lang="fr">Script SysTeen</comment>
+    <sub-class-of type="text/plain"/>
+    <generic-icon name="text-x-script"/>
+    <icon name="text-x-systeen"/>
+    <glob pattern="*.st" weight="80"/>
+  </mime-type>
+</mime-info>
+"""
+
 
 
 class SysTeenError(Exception):
@@ -376,6 +415,271 @@ def migrate_legacy_files():
             "variables permanentes : écrivez !nom au lieu de $nom."
         )
         print()
+
+
+def write_public_file(path, data):
+    """Écriture atomique d'un fichier lisible par tous (droits 644)."""
+
+    path = Path(path)
+
+    ensure_directory(path.parent, 0o755)
+
+    temporary = path.with_name(path.name + ".tmp")
+
+    if isinstance(data, str):
+        temporary.write_text(data, encoding="utf-8")
+
+    else:
+        temporary.write_bytes(data)
+
+    os.chmod(temporary, 0o644)
+
+    os.replace(temporary, path)
+
+    fix_owner(path)
+
+
+def fix_owner_tree(path):
+    """Sous sudo : redonne tout un dossier au vrai utilisateur."""
+
+    try:
+        fix_owner(path)
+
+        for folder, names, files in os.walk(path):
+            for name in names + files:
+                fix_owner(os.path.join(folder, name))
+
+    except Exception:
+        pass
+
+
+def icon_locations():
+    """(dossier hicolor, fichier MIME .xml, dossier mime)"""
+
+    base = get_data_dir().parent
+
+    return (
+        base / "icons" / "hicolor",
+        base / "mime" / "packages" / "systeen.xml",
+        base / "mime",
+    )
+
+
+def refresh_desktop_caches():
+    """
+    Prévient le système qu'un type de fichier et des icônes ont changé :
+    base MIME, cache d'icônes GTK. Retourne la liste des outils absents.
+    """
+
+    hicolor, _, _, mime_dir = icon_locations()
+
+    missing = []
+
+    tool = shutil.which("update-mime-database")
+
+    if tool is None:
+        missing.append("update-mime-database (paquet shared-mime-info)")
+
+    else:
+        try:
+            subprocess.run(
+                [tool, str(mime_dir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+                check=False
+            )
+
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        fix_owner_tree(mime_dir)
+
+    if hicolor.exists():
+        # GTK relit le thème d'icônes quand ce dossier change
+        try:
+            os.utime(hicolor)
+
+        except OSError:
+            pass
+
+        # un cache déjà présent masquerait les nouvelles icônes
+        if (hicolor / "icon-theme.cache").exists():
+            tool = shutil.which("gtk-update-icon-cache")
+
+            if tool is not None:
+                try:
+                    subprocess.run(
+                        [tool, "-f", "-t", "-q", str(hicolor)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=60,
+                        check=False
+                    )
+
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+                fix_owner_tree(hicolor)
+
+    return missing
+
+
+def icon_sizes_from(data):
+    """
+    {taille: octets PNG}. Avec Pillow : 8 tailles nettes, recadrées sur
+    Sixtine. Sans Pillow : l'image d'origine seule (les gestionnaires de
+    fichiers la réduisent eux-mêmes).
+    """
+
+    try:
+        import io
+        from PIL import Image
+
+        image = Image.open(io.BytesIO(data)).convert("RGBA")
+
+        box = image.getchannel("A").point(
+            lambda v: 255 if v > 8 else 0
+        ).getbbox()
+
+        if box:
+            image = image.crop(box)
+
+        side = max(image.size)
+        pad = int(side * 0.04)
+
+        square = Image.new("RGBA", (side + 2 * pad,) * 2, (0, 0, 0, 0))
+        square.paste(
+            image,
+            ((square.width - image.width) // 2,
+             (square.height - image.height) // 2),
+            image
+        )
+
+        sizes = {}
+
+        for size in ICON_SIZES:
+            buffer = io.BytesIO()
+
+            square.convert("RGBa").resize(
+                (size, size), Image.LANCZOS
+            ).convert("RGBA").save(buffer, "PNG", optimize=True)
+
+            sizes[size] = buffer.getvalue()
+
+        return sizes
+
+    except Exception:
+        return {512: data}
+
+
+def install_icon(source):
+    """
+    Installe l'icône de Sixtine (fichier systeen.png) pour les fichiers
+    .st dans les gestionnaires de fichiers : type MIME text/x-systeen +
+    icônes. Tout est dans le dossier de l'utilisateur : pas de sudo.
+    Retourne la liste des outils système absents.
+    """
+
+    source = Path(source)
+
+    if not source.is_file():
+        raise OSError(
+            f"{source.name} est introuvable à côté de systeen.py "
+            "(il est téléchargé par : systeen --maj)"
+        )
+
+    data = source.read_bytes()
+
+    if not data.startswith(PNG_MAGIC) or len(data) > MAX_ICON_BYTES:
+        raise OSError(f"{source.name} n'est pas une image PNG valide")
+
+    hicolor, xml_file, _ = icon_locations()
+
+    for old in hicolor.glob(f"*/mimetypes/{ICON_NAME}.png"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+    for size, content in icon_sizes_from(data).items():
+        write_public_file(
+            hicolor / f"{size}x{size}" / "mimetypes" / f"{ICON_NAME}.png",
+            content
+        )
+
+    write_public_file(xml_file, MIME_XML)
+
+    missing = refresh_desktop_caches()
+
+    # marqueur : l'empreinte de l'image installée
+    data_dir = get_data_dir()
+
+    for marker in data_dir.glob(".icon-*"):
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+
+    write_private_file(
+        data_dir / (".icon-" + hashlib.sha256(data).hexdigest()[:12]),
+        "ok\n"
+    )
+
+    return missing
+
+
+def icon_files():
+    """Fichiers de l'icône actuellement installés."""
+
+    hicolor, xml_file, _ = icon_locations()
+
+    files = sorted(hicolor.glob(f"*/mimetypes/{ICON_NAME}.png"))
+
+    return files + ([xml_file] if xml_file.exists() else [])
+
+
+def ensure_icon_installed():
+    """
+    Installe l'icône quand systeen.png est présent à côté du programme et
+    n'est pas encore installé (ou a changé après une mise à jour).
+    Seulement dans une session graphique.
+    """
+
+    source = Path(__file__).resolve().parent / ICON_FILE
+
+    if not source.is_file():
+        return
+
+    if not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        return
+
+    try:
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+
+        if (get_data_dir() / f".icon-{digest}").exists():
+            return
+
+        missing = install_icon(source)
+
+    except Exception as error:
+        print(
+            "[SysTeen] Icône des fichiers .st non installée "
+            f"({error}). Réessayez avec : systeen --icon"
+        )
+        return
+
+    print(
+        "[SysTeen] Icône de Sixtine installée pour les fichiers .st "
+        "(relancez votre gestionnaire de fichiers si elle n'apparaît pas)."
+    )
+
+    if missing:
+        print(
+            "[SysTeen]   Outil absent : " + ", ".join(missing) + "."
+        )
 
 
 class SafeMath:
@@ -1760,6 +2064,13 @@ class SysTeen:
                         number, ":wait a été renommée :tmp."
                     ))
 
+                elif command in ("copy", "paste"):
+                    errors.append((
+                        number,
+                        f":{command} a été renommée "
+                        f":{'cpy' if command == 'copy' else 'pst'}."
+                    ))
+
                 elif command in ("sayn?", "sayN?"):
                     errors.append((
                         number,
@@ -1836,6 +2147,28 @@ class SysTeen:
                         added[scope].add(name)
                         created[scope].add(name)
 
+                elif tokens and tokens[0] == "trsf":
+                    rest = args.split(None, 1)
+                    pieces = rest[1].split(";") if len(rest) > 1 else []
+
+                    if (
+                        len(pieces) != 2
+                        or not pieces[0].strip()
+                        or not pieces[1].strip()
+                    ):
+                        errors.append((
+                            number,
+                            "syntaxe : :var trsf $source ; $destination"
+                        ))
+
+                    else:
+                        for token in pieces:
+                            parsed = self.parse_variable_token(token)
+
+                            # signé : déjà vérifié avec les variables utilisées
+                            if parsed is None or parsed[0] is None:
+                                require(token)
+
                 elif len(tokens) == 2 and tokens[0] == "rm":
                     require(tokens[1])
 
@@ -1857,6 +2190,18 @@ class SysTeen:
 
             elif command == "math":
                 if ";" in args:
+                    require(args.rsplit(";", 1)[1].strip())
+
+            elif command in ("cpy", "pst"):
+                if ";" not in args:
+                    errors.append((
+                        number,
+                        f"syntaxe : :{command} "
+                        + ("[chemin]" if command == "cpy" else "[destination]")
+                        + " ; $variable"
+                    ))
+
+                else:
                     require(args.rsplit(";", 1)[1].strip())
 
             elif command == "read":
@@ -1910,6 +2255,22 @@ class SysTeen:
                         errors.append((
                             number, f":go : fichier introuvable : {target}"
                         ))
+
+                    else:
+                        try:
+                            first = go_path.read_text(
+                                encoding="utf-8"
+                            ).splitlines()[:1]
+
+                        except (OSError, UnicodeDecodeError):
+                            first = []
+
+                        if not first or first[0].strip() != ":systeen start":
+                            errors.append((
+                                number,
+                                f":go : {target} ne commence pas par "
+                                ":systeen start."
+                            ))
 
             elif command == "tmp":
                 tokens = args.lower().split()
@@ -3378,13 +3739,25 @@ class SysTeen:
 
         self.write_variable(*target, text)
 
-    def command_copy(self, content):
-        """:copy chemin   (mémorise un fichier ou un dossier)"""
+    def command_cpy(self, content):
+        """
+        :cpy chemin ; $variable
+            Copie : la variable reçoit le chemin complet du fichier ou du
+            dossier. Elle sert ensuite à :pst (même après le script si
+            c'est une variable permanente !).
+        """
 
-        name = self.interpolate(content.strip())
+        if ";" not in content:
+            raise SysTeenError("Syntaxe : :cpy [chemin] ; $variable")
+
+        name, variable = content.rsplit(";", 1)
+
+        target = self.resolve_variable(variable)
+
+        name = self.interpolate(name.strip())
 
         if not name:
-            raise SysTeenError("Syntaxe : :copy [fichier ou dossier]")
+            raise SysTeenError("Syntaxe : :cpy [chemin] ; $variable")
 
         path = self.safe_path(name)
 
@@ -3393,35 +3766,45 @@ class SysTeen:
                 f"Fichier ou dossier introuvable : {path}"
             )
 
-        self.clipboard = path
+        self.write_variable(*target, str(path))
 
-    def command_paste(self, content):
+    def command_pst(self, content):
         """
-        :paste destination
-            Colle l'élément mémorisé par :copy.
+        :pst destination ; $variable
+            Colle l'élément copié par :cpy (variable = son chemin).
 
             - destination = dossier existant (ou terminé par /) :
               l'élément est collé dedans, avec son nom d'origine ;
             - sinon : destination est le nouveau chemin complet.
-            Rien n'est jamais écrasé.
+            Rien n'est jamais écrasé. Fichiers, dossiers, binaires,
+            droits et dates sont conservés.
         """
 
-        if self.clipboard is None:
+        if ";" not in content:
+            raise SysTeenError("Syntaxe : :pst destination ; $variable")
+
+        destination_text, variable = content.rsplit(";", 1)
+
+        scope, name = self.resolve_variable(variable)
+
+        source_text = str(self.read_variable(scope, name)).strip()
+
+        if not source_text:
             raise SysTeenError(
-                "Rien à coller : utilisez d'abord :copy."
+                f"La variable {name} est vide : utilisez d'abord :cpy."
             )
 
-        source = self.clipboard
+        source = Path(source_text)
 
         if not source.exists():
             raise SysTeenError(
                 f"L'élément copié n'existe plus : {source}"
             )
 
-        destination_text = self.interpolate(content.strip())
+        destination_text = self.interpolate(destination_text.strip())
 
         if not destination_text:
-            raise SysTeenError("Syntaxe : :paste [destination]")
+            raise SysTeenError("Syntaxe : :pst destination ; $variable")
 
         destination = self.safe_path(destination_text)
 
@@ -3722,6 +4105,18 @@ class SysTeen:
         if not path.is_file():
             raise SysTeenError(f"Fichier SysTeen introuvable : {path}")
 
+        try:
+            first_lines = path.read_text(encoding="utf-8").splitlines()[:1]
+
+        except (OSError, UnicodeDecodeError) as error:
+            raise SysTeenError(f"Impossible de lire {path} : {error}")
+
+        if not first_lines or first_lines[0].strip() != ":systeen start":
+            raise SysTeenError(
+                f"{path.name} n'est pas un script SysTeen : sa première "
+                "ligne doit être :systeen start."
+            )
+
         if path == self.script_path:
             raise SysTeenError(
                 "Un script ne peut pas se lancer lui-même avec :go."
@@ -4011,6 +4406,23 @@ class SysTeen:
                 f"exécutable : {error}"
             )
 
+        # l'icône de Sixtine pour les fichiers .st (sans sudo), si
+        # systeen.png est là (il est téléchargé par --maj)
+        if (self.program_path.parent / ICON_FILE).is_file():
+            try:
+                install_icon(self.program_path.parent / ICON_FILE)
+
+                print(
+                    "[SysTeen] Icône de Sixtine installée pour les "
+                    "fichiers .st."
+                )
+
+            except Exception as error:
+                print(
+                    f"[SysTeen] Icône non installée ({error}) : "
+                    "réessayez avec systeen --icon"
+                )
+
         if self.bin_link_points_here():
             print(
                 f"[SysTeen] La commande 'systeen' est déjà "
@@ -4090,6 +4502,99 @@ class SysTeen:
         return True
 
     # =========================================================
+    # --maj : proposition de déplacement dans INSTALL_DIR
+    # =========================================================
+
+    def offer_relocation(self):
+        """
+        Propose de déplacer SysTeen (systeen.py, README.md, systeen.png)
+        dans INSTALL_DIR, puis de mettre à jour la commande systeen.
+        Demandé seulement dans un terminal, et plus jamais après un refus.
+        """
+
+        current = self.program_path.parent
+
+        if current == INSTALL_DIR or not sys.stdin.isatty():
+            return
+
+        declined = self.data_dir / ".relocate-declined"
+
+        if declined.exists():
+            return
+
+        print()
+        print(f"[SysTeen] SysTeen est actuellement dans : {current}")
+        print(
+            f"[SysTeen] Le déplacer dans {INSTALL_DIR} (installation pour "
+            "tout le système, nécessite sudo) et mettre à jour la "
+            "commande systeen ? (Y/n)"
+        )
+
+        if not self.ask_yes_no():
+            try:
+                write_private_file(declined, "non\n")
+
+            except OSError:
+                pass
+
+            print(
+                "[SysTeen] D'accord, SysTeen reste où il est (cette "
+                "question ne sera plus posée)."
+            )
+            return
+
+        target = INSTALL_DIR
+
+        if (target / "systeen.py").exists():
+            raise SysTeenError(
+                f"{target} contient déjà un SysTeen : déplacement annulé."
+            )
+
+        had_link = self.bin_link_points_here()
+
+        names = [
+            name for name in ("systeen.py", "README.md", ICON_FILE)
+            if (current / name).is_file()
+        ]
+
+        self.run_privileged(
+            ["mkdir", "-p", str(target)],
+            f"Impossible de créer {target}."
+        )
+
+        for name in names:
+            self.run_privileged(
+                ["mv", "-f", str(current / name), str(target / name)],
+                f"Impossible de déplacer {name}."
+            )
+
+        # Le dossier appartient à root : un programme lancé avec sudo ne
+        # doit pas pouvoir être modifié par un simple utilisateur.
+        self.run_privileged(
+            ["chown", "-R", "root:root", str(target)],
+            f"Impossible de protéger {target}."
+        )
+
+        self.run_privileged(
+            ["chmod", "755", str(target), str(target / "systeen.py")],
+            "Impossible de régler les droits."
+        )
+
+        if had_link:
+            self.run_privileged(
+                ["ln", "-sfn", str(target / "systeen.py"),
+                 str(BIN_LINK_PATH)],
+                f"Impossible de mettre à jour {BIN_LINK_PATH}."
+            )
+
+            print(f"[SysTeen] Commande mise à jour : {BIN_LINK_PATH}")
+
+        print(f"[SysTeen] SysTeen est maintenant dans {target}.")
+        print(
+            "[SysTeen] Les prochaines mises à jour : sudo systeen --maj"
+        )
+
+    # =========================================================
     # --uninstall : désinstallation complète
     # =========================================================
 
@@ -4118,6 +4623,8 @@ class SysTeen:
 
         # README et fichiers de mise à jour temporaires
         candidates.append(self.readme_path)
+        candidates.append(program_dir / ICON_FILE)
+        candidates.append(program_dir / ("." + ICON_FILE + ".update.new"))
 
         candidates.append(
             program_dir / ("." + self.program_path.name + ".update.new")
@@ -4146,6 +4653,7 @@ class SysTeen:
             pass
 
         # Configuration (préférence de sécurité, registre)
+        candidates.extend(icon_files())
         candidates.append(self.data_dir)
         candidates.append(self.config_dir)
 
@@ -4178,6 +4686,8 @@ class SysTeen:
             print(f"[SysTeen]   - {target}{suffix}")
 
         has_link = self.bin_link_points_here()
+
+        had_icon = bool(icon_files())
 
         if has_link:
             print(f"[SysTeen]   - {BIN_LINK_PATH} (commande systeen)")
@@ -4216,6 +4726,9 @@ class SysTeen:
                     f"[SysTeen] Impossible de supprimer {target} : "
                     f"{error}"
                 )
+
+        if had_icon:
+            refresh_desktop_caches()
 
         if has_link:
             try:
@@ -4817,6 +5330,43 @@ class SysTeen:
                 f"{error}"
             )
 
+    def stage_icon(self, downloaded_icon):
+        destination = (
+            self.program_path.parent / ("." + ICON_FILE + ".update.new")
+        )
+
+        try:
+            if destination.exists():
+                destination.unlink()
+
+            shutil.copy2(downloaded_icon, destination)
+
+            os.chmod(destination, 0o644)
+
+            return destination
+
+        except Exception as error:
+            try:
+                if destination.exists():
+                    destination.unlink()
+            except Exception:
+                pass
+
+            raise SysTeenError(
+                f"Impossible de préparer systeen.png : {error}"
+            )
+
+    def validate_downloaded_icon(self, icon_file):
+        data = icon_file.read_bytes()
+
+        if not data.startswith(PNG_MAGIC):
+            raise SysTeenError(
+                "Le nouveau systeen.png n'est pas une image PNG."
+            )
+
+        if len(data) > MAX_ICON_BYTES:
+            raise SysTeenError("Le nouveau systeen.png est trop gros.")
+
     def install_update(self, release, target_version):
         script_asset = self.get_release_asset(
             release, UPDATE_SCRIPT_ASSET
@@ -4834,6 +5384,33 @@ class SysTeen:
             release, UPDATE_README_SIGNATURE_ASSET
         )
 
+        # systeen.png (facultatif) : l'icône de Sixtine, signée comme
+        # le reste. Sans signature, elle est ignorée.
+        icon_asset = None
+        icon_signature_asset = None
+
+        try:
+            icon_asset = self.get_release_asset(
+                release, UPDATE_ICON_ASSET
+            )
+
+            icon_signature_asset = self.get_release_asset(
+                release, UPDATE_ICON_SIGNATURE_ASSET
+            )
+
+        except SysTeenError:
+            if icon_asset is not None:
+                print(
+                    "[SysTeen] Attention : systeen.png.asc est absent de "
+                    "la release : l'icône n'est pas mise à jour."
+                )
+
+            icon_asset = None
+            icon_signature_asset = None
+
+        staged = []
+        staged_icon = None
+
         with tempfile.TemporaryDirectory(
             prefix="systeen-update-"
         ) as temporary_directory:
@@ -4846,6 +5423,8 @@ class SysTeen:
             downloaded_readme_signature = (
                 temp_dir / UPDATE_README_SIGNATURE_ASSET
             )
+            downloaded_icon = temp_dir / UPDATE_ICON_ASSET
+            downloaded_icon_signature = temp_dir / UPDATE_ICON_SIGNATURE_ASSET
             public_key_file = temp_dir / "systeen-update-key.asc"
             gpg_home = temp_dir / "gnupg"
 
@@ -4887,6 +5466,19 @@ class SysTeen:
                 downloaded_readme_signature
             )
 
+            if icon_asset is not None:
+                print("[SysTeen] Téléchargement de systeen.png...")
+
+                self.download_file(
+                    icon_asset["browser_download_url"],
+                    downloaded_icon
+                )
+
+                self.download_file(
+                    icon_signature_asset["browser_download_url"],
+                    downloaded_icon_signature
+                )
+
             print("[SysTeen] Vérification de la signature PGP...")
 
             self.verify_gpg_signature(
@@ -4908,6 +5500,18 @@ class SysTeen:
             )
 
             print("[SysTeen] Signature PGP du README.md valide.")
+
+            if icon_asset is not None:
+                self.verify_gpg_signature(
+                    public_key_file,
+                    downloaded_icon_signature,
+                    downloaded_icon,
+                    gpg_home,
+                    UPDATE_ICON_ASSET
+                )
+
+                print("[SysTeen] Signature PGP de systeen.png valide.")
+
             print("[SysTeen] Vérification des fichiers...")
 
             self.validate_downloaded_python(
@@ -4917,54 +5521,81 @@ class SysTeen:
 
             self.validate_downloaded_readme(downloaded_readme)
 
-            # Tout est vérifié : on prépare les deux fichiers
-            staged_readme = self.stage_readme(downloaded_readme)
+            if icon_asset is not None:
+                self.validate_downloaded_icon(downloaded_icon)
 
+            # Tout est vérifié : on prépare les fichiers
             try:
+                staged_readme = self.stage_readme(downloaded_readme)
+                staged.append(staged_readme)
+
+                if icon_asset is not None:
+                    staged_icon = self.stage_icon(downloaded_icon)
+                    staged.append(staged_icon)
+
                 staged_file = self.stage_update(downloaded_script)
+                staged.append(staged_file)
 
             except SysTeenError:
-                try:
-                    if staged_readme.exists():
-                        staged_readme.unlink()
-                except Exception:
-                    pass
+                for leftover in staged:
+                    try:
+                        if leftover.exists():
+                            leftover.unlink()
+                    except Exception:
+                        pass
 
                 raise
 
-        # Installation : README d'abord, programme ensuite
-        try:
-            os.replace(staged_readme, self.readme_path)
-
-        except Exception as error:
-
-            for leftover in (staged_readme, staged_file):
+        def cleanup():
+            for leftover in staged:
                 try:
                     if leftover.exists():
                         leftover.unlink()
                 except Exception:
                     pass
 
+        # Installation : README et image d'abord, programme ensuite
+        try:
+            os.replace(staged_readme, self.readme_path)
+
+            if staged_icon is not None:
+                os.replace(
+                    staged_icon, self.program_path.parent / ICON_FILE
+                )
+
+        except Exception as error:
+            cleanup()
+
             raise SysTeenError(
-                f"Impossible d'installer le README.md : {error}"
+                f"Impossible d'installer les fichiers : {error}"
             )
 
         try:
             os.replace(staged_file, self.program_path)
 
         except Exception as error:
-
-            try:
-                if staged_file.exists():
-                    staged_file.unlink()
-            except Exception:
-                pass
+            cleanup()
 
             raise SysTeenError(
                 f"Impossible d'installer la mise à jour : {error}"
             )
 
         print("[SysTeen] Mise à jour installée avec succès.")
+
+        # nouvelle image : l'icône des fichiers .st est mise à jour
+        if staged_icon is not None and (
+            self.has_graphical_session() or icon_files()
+        ):
+            try:
+                install_icon(self.program_path.parent / ICON_FILE)
+
+                print(
+                    "[SysTeen] Icône de Sixtine mise à jour pour les "
+                    "fichiers .st."
+                )
+
+            except Exception as error:
+                print(f"[SysTeen] Icône non mise à jour ({error}).")
 
         if self.restart_after_install:
             print("[SysTeen] Redémarrage de SysTeen...")
@@ -5484,13 +6115,20 @@ class SysTeen:
 
             return line_index + 1
 
-        if command == "copy":
-            self.command_copy(args)
+        if command in ("copy", "paste"):
+            raise SysTeenError(
+                ":copy et :paste ont été renommées :cpy et :pst "
+                "(syntaxe : :cpy chemin ; $variable puis "
+                ":pst destination ; $variable)."
+            )
+
+        if command == "cpy":
+            self.command_cpy(args)
 
             return line_index + 1
 
-        if command == "paste":
-            self.command_paste(args)
+        if command == "pst":
+            self.command_pst(args)
 
             return line_index + 1
 
@@ -5521,8 +6159,10 @@ class SysTeen:
         """
         :var add $nom     variable temporaire
         :var add !nom     variable permanente (enregistrée automatiquement)
-        :var $nom = valeur / :var !nom = valeur / :var nom = valeur
-        :var rm $nom      (ou !nom, ou nom)
+        :var $nom = valeur / :var !nom = valeur
+        :var rm $nom      (ou !nom)
+        :var trsf $a ; !b copie le contenu de la variable avant le ;
+                          dans la variable après le ; (signes obligatoires)
         :var sys          variables système ($sys.…)
         """
 
@@ -5537,6 +6177,28 @@ class SysTeen:
             return
 
         parts = args.split(maxsplit=2)
+
+        if parts[0] == "trsf":
+
+            pieces = args.split(None, 1)[1].split(";") if len(
+                args.split(None, 1)
+            ) > 1 else []
+
+            if len(pieces) != 2 or not pieces[0].strip() \
+                    or not pieces[1].strip():
+                raise SysTeenError(
+                    "Syntaxe : :var trsf $source ; $destination "
+                    "(avec $ ou ! devant chaque variable)"
+                )
+
+            source = self.resolve_variable(pieces[0])
+            destination = self.resolve_variable(pieces[1])
+
+            self.write_variable(
+                *destination, self.read_variable(*source)
+            )
+
+            return
 
         if parts[0] == "add":
 
@@ -5573,6 +6235,7 @@ class SysTeen:
         raise SysTeenError(
             "Syntaxe : :var add $nom / :var add !nom, "
             ":var [nom] = [valeur], "
+            ":var trsf [source] ; [destination], "
             ":var rm [nom] "
             "ou :var sys"
         )
@@ -5647,6 +6310,7 @@ def print_usage():
     print("  python systeen.py --change        Modifier la protection de / et du dossier personnel")
     print("  python systeen.py --check f.st    Vérifier un script sans l'exécuter")
     print("  python systeen.py --install       Installer la commande 'systeen' (/usr/local/bin)")
+    print("  python systeen.py --icon          Installer l'icône de Sixtine pour les fichiers .st")
     print("  python systeen.py --uninstall     Désinstaller SysTeen")
     print("  python systeen.py --readme        Afficher le README.md")
     print("  python systeen.py --version       Afficher la version installée")
@@ -5708,6 +6372,39 @@ def run_simple_mode(arguments, action):
         sys.exit(1)
 
 
+def run_icon_mode(arguments):
+    """
+    python systeen.py --icon
+    """
+
+    if arguments:
+        print_usage()
+        sys.exit(1)
+
+    try:
+        missing = install_icon(Path(__file__).resolve().parent / ICON_FILE)
+
+    except Exception as error:
+        print(f"[SysTeen] Erreur : {error}")
+        sys.exit(1)
+
+    print("[SysTeen] Icône de Sixtine installée pour les fichiers .st :")
+
+    for path in icon_files():
+        print(f"[SysTeen]   {path}")
+
+    print(
+        "[SysTeen] Si elle n'apparaît pas tout de suite, relancez votre "
+        "gestionnaire de fichiers (ou fermez puis rouvrez votre session)."
+    )
+
+    if missing:
+        print(
+            "[SysTeen] Attention, outil absent : " + ", ".join(missing)
+            + "."
+        )
+
+
 def run_check_mode(arguments, invoked):
     """
     python systeen.py --check script.st
@@ -5757,11 +6454,23 @@ def run_update_mode(arguments):
 
     target = arguments[0] if arguments else ""
 
+    program_dir = Path(__file__).resolve().parent
+
+    if os.geteuid() != 0 and not os.access(program_dir, os.W_OK):
+        print(
+            "[SysTeen] SysTeen est installé dans un dossier protégé "
+            f"({program_dir})."
+        )
+        print("[SysTeen] Lancez la mise à jour avec sudo : sudo systeen --maj")
+        sys.exit(1)
+
     systeen = SysTeen(None)
     systeen.restart_after_install = False
 
     try:
         systeen.command_version(target)
+
+        systeen.offer_relocation()
 
     except SysTeenError as error:
         print(f"[SysTeen] Erreur : {error}")
@@ -5833,6 +6542,14 @@ def main():
         except Exception as error:
             print(f"[SysTeen] Migration impossible : {error}")
 
+        # Icône de Sixtine pour les fichiers .st (une seule fois)
+        if not (arguments and arguments[0] == "--icon"):
+            try:
+                ensure_icon_installed()
+
+            except Exception:
+                pass
+
     if arguments and arguments[0] in ("--maj", "--update"):
         run_update_mode(arguments[1:])
         sys.exit(0)
@@ -5847,6 +6564,10 @@ def main():
 
     if arguments and arguments[0] == "--check":
         run_check_mode(arguments[1:], invoked)
+
+    if arguments and arguments[0] == "--icon":
+        run_icon_mode(arguments[1:])
+        sys.exit(0)
 
     if arguments and arguments[0] == "--install":
         run_simple_mode(arguments[1:], lambda s: s.command_install())
