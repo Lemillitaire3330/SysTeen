@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 
 # Phrase à taper pour confirmer la désinstallation
 UNINSTALL_PHRASE = (
@@ -4332,7 +4332,8 @@ class SysTeen:
     def command_change(self):
         """
         python systeen.py --change
-            Permet de revenir sur le choix de la sécurité.
+            Permet de revenir sur la protection de / et du dossier
+            personnel, et sur l'emplacement de SysTeen (/usr/local/lib).
         """
 
         self.load_security_config()
@@ -4342,6 +4343,10 @@ class SysTeen:
         print(f"[SysTeen] Sécurité actuellement : {state}.")
 
         self.ask_security_preference()
+
+        print()
+
+        self.offer_relocation(force=True)
 
     # =========================================================
     # --install : commande "systeen" dans /usr/local/bin
@@ -4505,7 +4510,7 @@ class SysTeen:
     # --maj : proposition de déplacement dans INSTALL_DIR
     # =========================================================
 
-    def offer_relocation(self):
+    def offer_relocation(self, force=False):
         """
         Propose de déplacer SysTeen (systeen.py, README.md, systeen.png)
         dans INSTALL_DIR, puis de mettre à jour la commande systeen.
@@ -4514,12 +4519,20 @@ class SysTeen:
 
         current = self.program_path.parent
 
-        if current == INSTALL_DIR or not sys.stdin.isatty():
+        if current == INSTALL_DIR:
+            if force:
+                print(
+                    f"[SysTeen] SysTeen est déjà installé dans {INSTALL_DIR}."
+                )
+
+            return
+
+        if not force and not sys.stdin.isatty():
             return
 
         declined = self.data_dir / ".relocate-declined"
 
-        if declined.exists():
+        if declined.exists() and not force:
             return
 
         print()
@@ -4542,6 +4555,12 @@ class SysTeen:
                 "question ne sera plus posée)."
             )
             return
+
+        try:
+            declined.unlink()
+
+        except OSError:
+            pass
 
         target = INSTALL_DIR
 
@@ -5356,6 +5375,96 @@ class SysTeen:
                 f"Impossible de préparer systeen.png : {error}"
             )
 
+    def download_icon_file(self, release):
+        """
+        Télécharge systeen.png depuis la release, vérifie sa signature PGP
+        puis le pose à côté de systeen.py, où que SysTeen soit installé.
+        Retourne False si la release n'a pas systeen.png (et sa signature).
+        """
+
+        try:
+            asset = self.get_release_asset(release, UPDATE_ICON_ASSET)
+
+            signature_asset = self.get_release_asset(
+                release, UPDATE_ICON_SIGNATURE_ASSET
+            )
+
+        except SysTeenError:
+            return False
+
+        with tempfile.TemporaryDirectory(
+            prefix="systeen-update-"
+        ) as temporary_directory:
+
+            temp_dir = Path(temporary_directory)
+
+            png = temp_dir / UPDATE_ICON_ASSET
+            signature = temp_dir / UPDATE_ICON_SIGNATURE_ASSET
+            public_key_file = temp_dir / "systeen-update-key.asc"
+            gpg_home = temp_dir / "gnupg"
+
+            gpg_home.mkdir(mode=0o700)
+
+            public_key_file.write_text(
+                "\n".join(
+                    line.strip()
+                    for line in PGP_PUBLIC_KEY.strip().splitlines()
+                ) + "\n",
+                encoding="utf-8"
+            )
+
+            print("[SysTeen] Téléchargement de systeen.png...")
+
+            self.download_file(asset["browser_download_url"], png)
+
+            self.download_file(
+                signature_asset["browser_download_url"], signature
+            )
+
+            self.verify_gpg_signature(
+                public_key_file, signature, png, gpg_home, UPDATE_ICON_ASSET
+            )
+
+            print("[SysTeen] Signature PGP de systeen.png valide.")
+
+            self.validate_downloaded_icon(png)
+
+            staged = self.stage_icon(png)
+
+        try:
+            os.replace(staged, self.program_path.parent / ICON_FILE)
+
+        except Exception as error:
+            try:
+                staged.unlink()
+            except Exception:
+                pass
+
+            raise SysTeenError(f"Impossible d'installer systeen.png : {error}")
+
+        return True
+
+    def ensure_icon_file(self, release):
+        """systeen.png manque à côté de systeen.py : le télécharger."""
+
+        if (self.program_path.parent / ICON_FILE).is_file():
+            return
+
+        if not self.download_icon_file(release):
+            return
+
+        if self.has_graphical_session() or icon_files():
+            try:
+                install_icon(self.program_path.parent / ICON_FILE)
+
+                print(
+                    "[SysTeen] Icône de Sixtine installée pour les "
+                    "fichiers .st."
+                )
+
+            except Exception as error:
+                print(f"[SysTeen] Icône non installée ({error}).")
+
     def validate_downloaded_icon(self, icon_file):
         data = icon_file.read_bytes()
 
@@ -5686,6 +5795,8 @@ class SysTeen:
                 self.install_update(release, latest_version)
 
                 return
+
+            self.ensure_icon_file(release)
 
             print(f"[SysTeen] SysTeen {VERSION} est déjà à jour.")
             return
@@ -6307,7 +6418,7 @@ def print_usage():
     print("  python systeen.py --maj           Mettre à jour vers la dernière version")
     print("  python systeen.py --maj 0.4.2     Installer une version précise (rollback)")
     print("  python systeen.py --update        Alias de --maj")
-    print("  python systeen.py --change        Modifier la protection de / et du dossier personnel")
+    print("  python systeen.py --change        Modifier la protection de / et du dossier personnel, et l'emplacement de SysTeen")
     print("  python systeen.py --check f.st    Vérifier un script sans l'exécuter")
     print("  python systeen.py --install       Installer la commande 'systeen' (/usr/local/bin)")
     print("  python systeen.py --icon          Installer l'icône de Sixtine pour les fichiers .st")
@@ -6375,14 +6486,46 @@ def run_simple_mode(arguments, action):
 def run_icon_mode(arguments):
     """
     python systeen.py --icon
+    (télécharge d'abord systeen.png depuis la release s'il manque)
     """
 
     if arguments:
         print_usage()
         sys.exit(1)
 
+    program_dir = Path(__file__).resolve().parent
+
+    icon = program_dir / ICON_FILE
+
+    if not icon.is_file():
+        if os.geteuid() != 0 and not os.access(program_dir, os.W_OK):
+            print(
+                f"[SysTeen] systeen.png manque dans {program_dir}, "
+                "dossier protégé."
+            )
+            print("[SysTeen] Lancez : sudo systeen --icon")
+            sys.exit(1)
+
+        print("[SysTeen] systeen.png est absent : téléchargement...")
+
+        try:
+            systeen = SysTeen(None)
+
+            systeen.check_update_configuration()
+
+            if not systeen.download_icon_file(systeen.get_github_release()):
+                print(
+                    "[SysTeen] Erreur : la release ne contient pas "
+                    "systeen.png et systeen.png.asc."
+                )
+                sys.exit(1)
+
+        except SysTeenError as error:
+            print(f"[SysTeen] Erreur : {error}")
+            sys.exit(1)
+
     try:
-        missing = install_icon(Path(__file__).resolve().parent / ICON_FILE)
+        missing = install_icon(icon)
 
     except Exception as error:
         print(f"[SysTeen] Erreur : {error}")
