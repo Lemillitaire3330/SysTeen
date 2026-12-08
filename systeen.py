@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 
 # Phrase à taper pour confirmer la désinstallation
 UNINSTALL_PHRASE = (
