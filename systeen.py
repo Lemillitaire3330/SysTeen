@@ -471,7 +471,7 @@ def refresh_desktop_caches():
     base MIME, cache d'icônes GTK. Retourne la liste des outils absents.
     """
 
-    hicolor, _, _, mime_dir = icon_locations()
+    hicolor, _, mime_dir = icon_locations()
 
     missing = []
 
